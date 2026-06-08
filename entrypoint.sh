@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 urlencode() {
     local length="${#1}"
@@ -6,8 +7,7 @@ urlencode() {
         local c="${1:i:1}"
         case $c in
             [a-zA-Z0-9.~_-]) printf "$c" ;;
-            *) printf '%s' "$c" | xxd -p -c1 |
-                   while read c; do printf '%%%s' "$c"; done ;;
+            *) printf '%%%02x' "'$c" ;;
         esac
     done
 }
@@ -17,7 +17,32 @@ urldecode() {
     printf '%b' "${url_encoded//%/\\x}"
 }
 
-set -e
+generate_uuid() {
+    if command -v uuidgen >/dev/null 2>&1; then
+        uuidgen
+    elif [ -f /proc/sys/kernel/random/uuid ]; then
+        cat /proc/sys/kernel/random/uuid
+    else
+        printf "%04x%04x-%04x-%04x-%04x-%04x%04x%04x\n" \
+            $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM $RANDOM
+    fi
+}
+
+# Ensure all required tools are installed
+REQUIRED_TOOLS=("jq" "openssl" "curl" "sed")
+MISSING_TOOLS=()
+
+for tool in "${REQUIRED_TOOLS[@]}"; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        MISSING_TOOLS+=("$tool")
+    fi
+done
+
+if [ ${#MISSING_TOOLS[@]} -ne 0 ]; then
+    echo "Error: The following required tools are missing: ${MISSING_TOOLS[*]}"
+    echo "This action requires these tools to run successfully."
+    exit 1
+fi
 
 if [ -z "$webhook_url" ]; then
     echo "No webhook_url configured"
@@ -29,7 +54,7 @@ if [ -z "$webhook_secret" ]; then
     exit 1
 fi
 
-REQUEST_ID=$(uuidgen)
+REQUEST_ID=$(generate_uuid)
 
 if [ -n "$webhook_type" ] && [ "$webhook_type" == "form-urlencoded" ]; then
 
@@ -57,7 +82,7 @@ else
     else
         WEBHOOK_DATA="{\"event\":\"$GITHUB_EVENT_NAME\",\"repository\":\"$GITHUB_REPOSITORY\",\"commit\":\"$GITHUB_SHA\",\"ref\":\"$GITHUB_REF\",\"head\":\"$GITHUB_HEAD_REF\",\"workflow\":\"$GITHUB_WORKFLOW\"}"
     fi
-    
+
     JSON_WITH_OPEN_CLOSE_BRACKETS_STRIPPED=`echo "$WEBHOOK_DATA" | sed 's/^{\(.*\)}$/\1/'`
     if [ -n "$data" ]; then
         CUSTOM_JSON_DATA=$(echo -n "$data" | jq -c '')
@@ -68,8 +93,8 @@ else
 
 fi
 
-WEBHOOK_SIGNATURE=$(echo -n "$WEBHOOK_DATA" | openssl sha1 -hmac "$webhook_secret" -binary | xxd -p)
-WEBHOOK_SIGNATURE_256=$(echo -n "$WEBHOOK_DATA" | openssl dgst -sha256 -hmac "$webhook_secret" -binary | xxd -p |tr -d '\n')
+WEBHOOK_SIGNATURE=$(echo -n "$WEBHOOK_DATA" | openssl dgst -sha1 -hmac "$webhook_secret" | sed 's/^.* //')
+WEBHOOK_SIGNATURE_256=$(echo -n "$WEBHOOK_DATA" | openssl dgst -sha256 -hmac "$webhook_secret" | sed 's/^.* //')
 WEBHOOK_ENDPOINT=$webhook_url
 
 if [ -n "$webhook_auth" ]; then
